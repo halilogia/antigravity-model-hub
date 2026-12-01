@@ -5,6 +5,8 @@ Release history preserved from the project README. Historical entries describe t
 ### Unreleased — OpenCode derivative
 
 - Added OpenCode Go/Console model picker and independent encrypted API key storage.
+- Updated the desktop settings section title to "Antigravity Model Hub" and added keyless `LM Studio (Local)` and `Ollama (Local)` options with graceful missing-server/model guidance to the quick model picker (`src/customPreload.ts`, `src/features/opencode-picker`).
+- Fixed subagent routing (`src/proxy/subagentRouting.ts`) so a leading `SessionStart` `<SYSTEM_MESSAGE>` injected before the child prompt does not trigger `409 A subagent routing marker must belong to the initial child prompt.`.
 - Compliance: added `NOTICE` and `docs/LEGAL.md`, unofficial-derivative notice in all READMEs, replaced Google Antigravity logo and icons with neutral placeholders, updated the dashboard logo test.
 
 ### Unreleased — Local hardening

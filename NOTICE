@@ -12,9 +12,17 @@ Changes made in this derivative:
   (src/features/opencode-connection).
 - Added Antigravity 2.32+ baseLsArgs spread arguments runtime patch support
   (scripts/runtime-patch.mjs).
+- Fixed context usage ring conversation detection and built-in model limits
+  for Antigravity 2.34+ and isolated profile paths (src/chatContext.ts,
+  src/contextUsagePreload.ts).
 - Integrated both features into the settings preload and build script.
 - Removed upstream example models from the initial catalog.
 - Replaced the Google Antigravity logo in the README with a disclaimer.
+- Updated the desktop settings UI from OpenCode-only branding to "Antigravity
+  Model Hub" and added keyless LM Studio and Ollama local provider support to
+  the quick model picker (src/customPreload.ts, src/features/opencode-picker).
+- Fixed subagent routing when a SessionStart SYSTEM_MESSAGE precedes the
+  initial child prompt (src/proxy/subagentRouting.ts).
 
 This project is unofficial. It is not affiliated with, endorsed by or
 sponsored by Google (Antigravity), OpenCode or the authors of the upstream

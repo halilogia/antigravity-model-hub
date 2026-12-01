@@ -388,6 +388,35 @@ describe('subagent routing at the common Gemini boundary', () => {
     expect(() => bridge.prepareRequest(body, resolve)).toThrow(/initial child prompt/);
   });
 
+  it('accepts the initial child prompt marker when a SessionStart SYSTEM_MESSAGE precedes it', () => {
+    const bridge = new SubagentRoutingBridge();
+    const emitted = spawn(bridge);
+    const body: GeminiBody = {
+      conversationId: 'child-with-hook',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: 'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n[context-mode active]\n</SYSTEM_MESSAGE>',
+            },
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T21:18:00Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=${prompt(emitted)}\n</SYSTEM_MESSAGE>`,
+            },
+          ],
+        },
+      ],
+    };
+    const prepared = bridge.prepareRequest(body, resolve);
+    expect(prepared.modelName).toBe('custom-a');
+    expect(JSON.stringify(prepared.body)).not.toContain('antigravity-subagent-route');
+  });
+
   it('rejects an unissued child marker and does not mutate the caller body', () => {
     const bridge = new SubagentRoutingBridge();
     const body = child('Prompt\n\n[antigravity-subagent-route:11111111-1111-4111-8111-111111111111]');

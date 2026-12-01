@@ -107,4 +107,35 @@ describe('OpenCode Settings picker', () => {
     expect(f.api.saveCustomModel).not.toHaveBeenCalled();
     expect(f.find('input[type=checkbox]')).toBeNull();
   });
+  it('fetches and saves local LM Studio models (such as Qwen or Gemma) without requiring an API key', async () => {
+    const f = fixture();
+    f.input('#oc-plan', 'lmstudio', 'change');
+    expect(f.find('[role=status]').textContent).toContain('Connection changed');
+    await f.click('#oc-fetch-models');
+    expect(f.api.saveConnection).not.toHaveBeenCalled();
+    expect(f.api.discoverModels).toHaveBeenCalledWith({
+      provider: 'lmstudio',
+      apiKey: '',
+      apiUrl: 'http://localhost:1234/v1/chat/completions',
+      apiFormat: 'openai',
+    });
+    await f.click('input[type=checkbox]');
+    await f.click('button:last-of-type');
+    expect(f.api.saveCustomModel.mock.calls[0][0]).toMatchObject({
+      provider: 'lmstudio',
+      apiFormat: 'openai',
+      name: 'models/lmstudio/deepseek',
+      displayName: 'DeepSeek (LM Studio)',
+    });
+  });
+  it('shows a helpful hint when no local LM Studio server or model is available', async () => {
+    const f = fixture();
+    f.input('#oc-plan', 'lmstudio', 'change');
+    f.api.discoverModels.mockResolvedValueOnce({ success: false, error: 'Connection refused' } as any);
+    await f.click('#oc-fetch-models');
+    expect(f.find('[role=status]').textContent).toContain('Make sure LM Studio is running');
+    f.api.discoverModels.mockResolvedValueOnce({ success: true, models: [] });
+    await f.click('#oc-fetch-models');
+    expect(f.find('[role=status]').textContent).toContain('Make sure a model is downloaded or loaded in LM Studio');
+  });
 });

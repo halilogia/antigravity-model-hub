@@ -746,16 +746,53 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     return true;
   }
+  const REFRESH_TEXT_RE = /^(Refresh|Yenile|刷新|更新|Actualiser|Actualizar|Aktualisieren|새로고침)$/i;
+  const REFRESH_ATTR_RE = /refresh quota|kota.*yenile|yenile/i;
   function findRefreshButton(root: ParentNode): HTMLButtonElement | null {
     return (
       Array.from(root.querySelectorAll('button')).find(
         (node) =>
           !node.closest('#agy-custom-models-section') &&
           isSettingsContent(node.parentElement || node) &&
-          (node.textContent?.trim() === 'Refresh' ||
-            /refresh quota/i.test(`${node.getAttribute('aria-label') || ''} ${node.title || ''}`)),
+          (REFRESH_TEXT_RE.test(node.textContent?.trim() || '') ||
+            REFRESH_ATTR_RE.test(`${node.getAttribute('aria-label') || ''} ${node.title || ''}`)),
       ) || null
     );
+  }
+  async function refreshTokenUsageSummary(): Promise<void> {
+    const node = document.getElementById('agy-token-usage-summary');
+    if (!node) return;
+    try {
+      const snapshot = (await ipcRenderer.invoke('storage:get-diagnostics')) as
+        | (DiagnosticsSnapshot & {
+            byModel?: { model: string; provider: string; requests: number; failed: number; inputTokens: number; outputTokens: number; cachedTokens: number }[];
+          })
+        | undefined;
+      if (!node.isConnected || !snapshot?.success || !snapshot.summary?.requests) {
+        node.hidden = true;
+        return;
+      }
+      const s = snapshot.summary;
+      if (!s.measuredRequests && !s.failed) {
+        node.hidden = true;
+        return;
+      }
+      const parts = [
+        `Session external usage: ${s.inputTokens.toLocaleString()} in · ${s.outputTokens.toLocaleString()} out · ${s.cachedTokens.toLocaleString()} cached (${s.requests} reqs, ${s.failed} failed)`,
+      ];
+      if (Array.isArray(snapshot.byModel) && snapshot.byModel.length) {
+        parts.push(
+          snapshot.byModel
+            .slice(0, 4)
+            .map((m) => `${m.model.replace(/^models\//, '')}: ${m.inputTokens.toLocaleString()} in / ${m.outputTokens.toLocaleString()} out`)
+            .join(' | '),
+        );
+      }
+      node.textContent = parts.join(' — ');
+      node.hidden = false;
+    } catch {
+      node.hidden = true;
+    }
   }
   async function modelsChanged(): Promise<void> {
     const restore = captureScrollPosition(document.getElementById('agy-custom-models-section') || document.body);
@@ -765,6 +802,12 @@ window.addEventListener('DOMContentLoaded', () => {
     await renderCustomModelsList();
     const mount = findSettingsMount();
     if (mount) findRefreshButton(mount)?.click();
+    const reloadBtn = document.getElementById('agy-reload-picker');
+    if (reloadBtn) reloadBtn.classList.add('agy-primary');
+    const mainStatus = document.getElementById('agy-main-status');
+    if (mainStatus && !mainStatus.textContent) {
+      setStatus(mainStatus, 'Model list saved. Click "Reload picker" if the bottom chat model menu still shows old models.');
+    }
     restore();
   }
   function uniqueName(base: string): string {
@@ -1222,6 +1265,7 @@ window.addEventListener('DOMContentLoaded', () => {
       modelList = models;
       renderGoogleFleet();
       void refreshFleetQuotas();
+      void refreshTokenUsageSummary();
       const content = document.createDocumentFragment();
       const groups = new Map<string, CustomModelEntry[]>();
       for (const model of models) {
@@ -1242,7 +1286,7 @@ window.addEventListener('DOMContentLoaded', () => {
             'agy-muted',
             models.length
               ? 'No models match this search.'
-              : 'No saved OpenCode models yet.',
+              : 'No saved custom models yet.',
           ),
         );
       for (const models of groups.values()) {
@@ -2296,14 +2340,32 @@ window.addEventListener('DOMContentLoaded', () => {
       setStatus(status, String(error), true);
     }
   }
+  const SETTINGS_DIALOG_LABELS = new Set([
+    'settings',
+    'ayarlar',
+    '设置',
+    '設定',
+    'einstellungen',
+    'paramètres',
+    'configuración',
+    '설정',
+  ]);
+  const SETTINGS_HEADING_RE =
+    /^(Models\s*(?:&|and)\s*Usage|Model Settings|MCP Servers|MCP|Modeller\s*(?:ve|&)\s*[Kk]ullanım|Model\s*[Aa]yarları|MCP\s*[Ss]unucuları|模型(?:与|和|及)用量|模型设置|MCP\s*服务器)$/i;
   function findSettingsMount(): HTMLElement | null {
     // Desktop settings are a modal over /c/...; older layouts use a settings route.
     // A chat span saying "MCP" is not evidence that the settings page is open.
     const settingsRoot = Array.from(
       document.querySelectorAll<HTMLElement>(
-        '[role="dialog"][aria-label="Settings"],.settings-modal-container,[data-testid="settings-view"],[data-testid="settings-panel"]',
+        '[role="dialog"],.settings-modal-container,[data-testid="settings-view"],[data-testid="settings-panel"]',
       ),
-    ).find(isSettingsContent);
+    ).find((node) => {
+      if (!isSettingsContent(node)) return false;
+      if (node.getAttribute('role') !== 'dialog') return true;
+      const label = (node.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (SETTINGS_DIALOG_LABELS.has(label)) return true;
+      return /\bsettingsOpen=true\b/i.test(window.location.search) && !node.closest('#agy-modal-overlay');
+    });
     const settingsRoute =
       /^\/settings(?:\/|$)/i.test(window.location.pathname) || /^#\/?settings(?:\/|\?|$)/i.test(window.location.hash);
     const root = settingsRoot || (settingsRoute ? document.body : null);
@@ -2312,7 +2374,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const heading = headings.find(
       (node) =>
         node.children.length === 0 &&
-        /^(Models\s*(?:&|and)\s*Usage|Model Settings|MCP Servers|MCP)$/i.test(node.textContent?.trim() || '') &&
+        SETTINGS_HEADING_RE.test(node.textContent?.trim() || '') &&
         isSettingsContent(node),
     );
     if (heading) {
@@ -2329,7 +2391,7 @@ window.addEventListener('DOMContentLoaded', () => {
       return fallback && root.contains(fallback) ? fallback : root;
     }
     const legacy = findRefreshButton(root)?.parentElement?.parentElement?.parentElement;
-    return legacy && root.contains(legacy) && isSettingsContent(legacy) && /MCP|Model Context Protocol/i.test(legacy.textContent || '') ? legacy : null;
+    return legacy && root.contains(legacy) && isSettingsContent(legacy) && /MCP|Model Context Protocol|Modeller|Models/i.test(legacy.textContent || '') ? legacy : null;
   }
   function injectCustomModelsSection(): void {
     const mount = findSettingsMount();
@@ -2340,26 +2402,64 @@ window.addEventListener('DOMContentLoaded', () => {
     installStyles();
     const section = element('section');
     section.id = 'agy-custom-models-section';
-    section.setAttribute('aria-label', 'OpenCode Models');
+    section.setAttribute('aria-label', 'Antigravity Model Hub');
     const header = element('div', 'agy-toolbar');
-    header.append(element('h2', '', 'OpenCode Models'));
+    header.append(element('h2', '', 'Antigravity Model Hub'));
     const status = statusNode();
     status.id = 'agy-main-status';
     const actions = element('div', 'agy-actions');
     const addBtn = button('Add model', () => openModelModal(), status, true);
     addBtn.id = 'agy-add-model';
-    actions.append(addBtn, button('Diagnostics', () => openDiagnostics(), status), button('Discover local', () => discoverLocal(), status), button('Export', () => openImportExport('export'), status), button('Import', () => openImportExport('import'), status), button('Remote gateway', () => openGateway(), status));
+    const reloadBtn = button('Reload picker', () => {
+      window.location.reload();
+    }, status);
+    reloadBtn.id = 'agy-reload-picker';
+    reloadBtn.title = 'Reload window so the bottom chat model picker fetches updated custom models';
+    actions.append(addBtn, reloadBtn, button('Diagnostics', () => openDiagnostics(), status), button('Discover local', () => discoverLocal(), status), button('Export', () => openImportExport('export'), status), button('Import', () => openImportExport('import'), status), button('Remote gateway', () => openGateway(), status));
     header.append(actions);
     const pickerWrap = element('div');
     OpenCodePicker.mount(pickerWrap, storageAPI, modelsChanged);
+    const contextRingToggle = element('label', 'agy-check');
+    const contextRingInput = element('input');
+    contextRingInput.type = 'checkbox';
+    contextRingInput.id = 'agy-context-ring-toggle';
+    contextRingInput.checked = false;
+    const contextRingState = element('span', 'agy-muted', 'Disabled');
+    contextRingToggle.append(contextRingInput, element('span', '', 'Chat context ring'), contextRingState);
+    void ipcRenderer.invoke('storage:get-context-ring-enabled').then((value) => {
+      if (!contextRingInput.isConnected) return;
+      const active = value === true;
+      contextRingInput.checked = active;
+      contextRingState.textContent = active ? 'Enabled' : 'Disabled';
+    }).catch(() => {});
+    contextRingInput.addEventListener('change', async () => {
+      const next = contextRingInput.checked;
+      contextRingInput.disabled = true;
+      try {
+        const result = requireSuccess(await ipcRenderer.invoke('storage:set-context-ring-enabled', { enabled: next })) as ActionResult & { enabled?: boolean };
+        const active = result.enabled ?? next;
+        contextRingInput.checked = active;
+        contextRingState.textContent = active ? 'Enabled' : 'Disabled';
+        setStatus(status, `Chat context ring ${active ? 'enabled' : 'disabled'}.`);
+      } catch (error) {
+        contextRingInput.checked = !next;
+        setStatus(status, String(error), true);
+      } finally {
+        contextRingInput.disabled = false;
+      }
+    });
     const search = field(section, 'Search models', 'agy-model-search', searchTerm, 'search');
     search.placeholder = 'Search by name, model ID or provider';
     search.addEventListener('input', () => { searchTerm = search.value.trim().toLowerCase(); void renderCustomModelsList(); });
     const content = element('div'); content.id = 'agy-custom-models-content';
+    const usageSummary = element('div', 'agy-muted');
+    usageSummary.id = 'agy-token-usage-summary';
+    usageSummary.hidden = true;
     const fleet = element('div', 'agy-fleet'); fleet.id = 'agy-google-account-pool-section'; fleet.setAttribute('aria-label', 'Google account fleet and quotas'); fleet.hidden = true;
-    section.prepend(header, pickerWrap);
-    section.append(status, fleet, content);
+    section.prepend(header, pickerWrap, contextRingToggle);
+    section.append(status, usageSummary, fleet, content);
     mount.append(section);
+    void refreshTokenUsageSummary();
     void renderCustomModelsList();
   }
   let pickerSearch: { menu: HTMLElement; update: () => void; cleanup: () => void } | undefined;
@@ -2372,6 +2472,7 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     return true;
   }
+  const VIEW_USAGE_RE = /^(View\s+Usage|Kullanımı\s+görüntüle|查看用量)$/i;
   function checkModelPickerSearch(): void {
     if (pickerSearch) {
       if (pickerVisible(pickerSearch.menu)) { pickerSearch.update(); return; }
@@ -2387,7 +2488,7 @@ window.addEventListener('DOMContentLoaded', () => {
       if (trigger?.closest('[role="menuitem"], [role="menuitemradio"]')) return false;
       const leaves = Array.from(candidate.querySelectorAll<HTMLElement>('*')).filter((node) => !node.children.length);
       const labels = leaves.map((node) => node.textContent?.trim() || '').filter(Boolean);
-      return labels.slice(0, 2).includes('Model') && labels.some((label) => /^View\s+Usage$/i.test(label));
+      return labels.slice(0, 2).includes('Model') && labels.some((label) => VIEW_USAGE_RE.test(label));
     });
     if (!menu) return;
     installStyles();
@@ -2405,7 +2506,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const displays = new Map<HTMLElement, { value: string; priority: string }>();
     const items = () => Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"], [role="option"], button'))
       .filter((node) => !node.parentElement?.closest('[role="menuitem"], [role="menuitemradio"], [role="option"]') &&
-        !node.closest('.agy-model-search-box') && !/^View\s+Usage/i.test(node.textContent?.trim() || ''));
+        !node.closest('.agy-model-search-box') && !VIEW_USAGE_RE.test(node.textContent?.trim() || ''));
     const restore = (node: HTMLElement) => {
       const old = displays.get(node);
       if (!old) return;

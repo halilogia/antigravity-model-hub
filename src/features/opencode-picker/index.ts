@@ -34,12 +34,14 @@ namespace OpenCodePicker {
       const label = make('label'); label.className = 'agy-field';
       label.append(make('span', title), input); box.append(label);
     };
-    interface Plan { id: string; label: string; apiUrl: string; apiFormat: string; keyHint: string; suffix: string }
+    interface Plan { id: string; label: string; apiUrl: string; apiFormat: string; keyHint: string; suffix: string; requiresKey?: boolean }
     // One list drives the dropdown, the key hint, the discovery request and the saved entry.
     const plans: Plan[] = [
       { id: 'opencode-go', label: 'OpenCode Go', apiUrl: 'https://opencode.ai/inference/go/openai/v1/chat/completions', apiFormat: 'openai', keyHint: 'OpenCode Console API key', suffix: 'OpenCode Go' },
       { id: 'opencode', label: 'OpenCode Console (Zen)', apiUrl: 'https://opencode.ai/inference/openai/v1/chat/completions', apiFormat: 'openai', keyHint: 'OpenCode Console API key', suffix: 'OpenCode' },
       { id: 'google', label: 'Google AI Studio (Gemini)', apiUrl: 'https://generativelanguage.googleapis.com/v1beta', apiFormat: 'google', keyHint: 'Google AI Studio API key', suffix: 'Google AI Studio' },
+      { id: 'lmstudio', label: 'LM Studio (Local)', apiUrl: 'http://localhost:1234/v1/chat/completions', apiFormat: 'openai', keyHint: 'Not required for local LM Studio', suffix: 'LM Studio', requiresKey: false },
+      { id: 'ollama', label: 'Ollama (Local)', apiUrl: 'http://localhost:11434/v1/chat/completions', apiFormat: 'openai', keyHint: 'Not required for local Ollama', suffix: 'Ollama', requiresKey: false },
     ];
     const plan = make('select'); plan.id = 'oc-plan';
     for (const entry of plans) {
@@ -66,6 +68,11 @@ namespace OpenCodePicker {
     let fetched: { provider: string; apiKey: string; apiUrl: string; apiFormat: string; suffix: string } | undefined;
     let savedKeys: Record<string, boolean> = {};
     const keyLabel = () => {
+      if (chosen().requiresKey === false) {
+        key.placeholder = chosen().keyHint;
+        keyStatus.textContent = 'Local provider — no API key required. Click Fetch models to scan.';
+        return;
+      }
       key.placeholder = savedKeys[plan.value] ? 'Saved key — leave blank to reuse, or enter a replacement' : chosen().keyHint;
       keyStatus.textContent = savedKeys[plan.value] ? 'API key saved for this provider.' : 'No API key saved for this provider.';
     };
@@ -121,12 +128,14 @@ namespace OpenCodePicker {
     search.addEventListener('input', render);
     fetchButton.addEventListener('click', async () => {
       if (busy) return;
+      const current = chosen();
+      const needsKey = current.requiresKey !== false;
       const input = connection();
-      if (!input.apiKey) { message('Enter your API key for the selected provider.', true); key.focus(); return; }
+      if (needsKey && !input.apiKey) { message('Enter your API key for the selected provider.', true); key.focus(); return; }
       const attempt = ++version; choices = []; selected.clear(); fetched = undefined; lock(true);
-      message('Loading OpenCode models…');
+      message(`Loading ${current.label} models…`);
       try {
-        if (input.apiKey !== '__opencode_saved_key__') {
+        if (input.apiKey && input.apiKey !== '__opencode_saved_key__') {
           check(await api.saveConnection({ provider: input.provider, apiKey: input.apiKey }));
           savedKeys[input.provider] = true; key.value = ''; keyLabel(); input.apiKey = '__opencode_saved_key__';
         }
@@ -135,8 +144,17 @@ namespace OpenCodePicker {
         const unique = new Map<string, Choice>();
         for (const model of result.models || []) if (typeof model.id === 'string' && model.id.trim()) unique.set(model.id, model);
         choices = [...unique.values()]; fetched = input;
-        message(choices.length ? `${choices.length} models loaded. Check models, then click Add selected models to add them to the chat picker. No built-in model is replaced.` : `${chosen().label} returned no models for this provider.`);
-      } catch (error) { if (box.isConnected && attempt === version) message(error instanceof Error ? error.message : 'Could not load models.', true); }
+        message(choices.length
+          ? `${choices.length} models loaded. Check models, then click Add selected models to add them to the chat picker. No built-in model is replaced.`
+          : needsKey
+            ? `${current.label} returned no models for this provider.`
+            : `${current.label} returned no models. Make sure a model is downloaded or loaded in ${current.suffix}.`);
+      } catch (error) {
+        if (box.isConnected && attempt === version) {
+          const base = error instanceof Error ? error.message : 'Could not load models.';
+          message(needsKey ? base : `${base} Make sure ${current.suffix} is running on ${current.apiUrl}.`, true);
+        }
+      }
       finally { if (box.isConnected && attempt === version) lock(false); }
     });
     saveButton.addEventListener('click', async () => {
@@ -158,7 +176,9 @@ namespace OpenCodePicker {
           check(await api.saveCustomModel(model)); saved++; selected.delete(choice.id);
         }
         await onSaved(); key.value = ''; fetched = undefined; choices = []; selected.clear();
-        message(`Added ${saved} models. Select one from the chat model picker. The API key is stored encrypted; generation has not been tested.`);
+        message(chosen().requiresKey === false
+          ? `Added ${saved} local model(s). Select one from the chat model picker.`
+          : `Added ${saved} models. Select one from the chat model picker. The API key is stored encrypted; generation has not been tested.`);
       } catch (error) {
         message(`${saved ? `${saved} models saved before the error. ` : ''}${error instanceof Error ? error.message : 'Could not save models.'}`, true);
         if (saved) await onSaved().catch(() => {});

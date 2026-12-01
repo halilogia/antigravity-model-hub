@@ -187,6 +187,20 @@ function childIds(value: unknown, depth = 0): string[] | undefined {
  * Opaque, locally issued prompt markers route the very first child request,
  * before its parent receives the spawn tool result.
  */
+function isInjectedSystemHookMessage(content: NonNullable<GeminiBody['contents']>[number]): boolean {
+  if (content.role !== 'user') return false;
+  const textParts = (content.parts || [])
+    .filter((part) => typeof part.text === 'string' && !part.functionCall && !part.functionResponse)
+    .map((part) => part.text as string);
+  if (!textParts.length) return false;
+  const joined = textParts.join('\n').trimStart();
+  return (
+    joined.startsWith('The following is a <SYSTEM_MESSAGE> not actually sent by the user.') &&
+    !tokens(joined).length &&
+    !/<SYSTEM_MESSAGE>\s*\[Message\]/i.test(joined)
+  );
+}
+
 export class SubagentRoutingBridge {
   private readonly calls = new Map<string, CallState>();
   private readonly markers = new Map<string, TokenState>();
@@ -297,7 +311,8 @@ export class SubagentRoutingBridge {
     const firstUser = contents.findIndex(
       (content) =>
         content.role === 'user' &&
-        content.parts?.some((part) => typeof part.text === 'string' && !part.functionResponse && !part.functionCall),
+        content.parts?.some((part) => typeof part.text === 'string' && !part.functionResponse && !part.functionCall) &&
+        !isInjectedSystemHookMessage(content),
     );
     const routingTokens = new Set<string>();
     for (let index = 0; index < contents.length; index++) {
