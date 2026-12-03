@@ -1191,6 +1191,67 @@ describe('custom model settings in the preserved vendor preload', () => {
     expect(f.document.querySelector('#agy-custom-models-section')).toBeNull();
   });
 
+  it('mounts in the Settings dialog when host-i18n localizes labels to Turkish', async () => {
+    const f = await fixture(
+      '<div role="dialog" aria-label="Ayarlar"><main class="overflow-y-auto"><div id="model-settings"><h2><span>Modeller ve kullanım</span></h2><button id="host-refresh">Yenile</button></div></main></div>',
+      [model],
+      'http://127.0.0.1:54321/c/conversation',
+    );
+    expect(f.document.querySelector('#model-settings > #agy-custom-models-section')).toBeTruthy();
+    let refreshed = 0;
+    f.document.getElementById('host-refresh')!.addEventListener('click', () => {
+      refreshed++;
+    });
+    await f.click('Delete');
+    await f.click('Delete model', f.document.getElementById('agy-modal-overlay')!);
+    expect(refreshed).toBe(1);
+    expect(f.document.getElementById('agy-reload-picker')?.classList.contains('agy-primary')).toBe(true);
+  });
+
+  it('displays external model token usage summary when diagnostics report usage', async () => {
+    const f = await fixture();
+    f.handlers['storage:get-diagnostics'] = () => ({
+      success: true,
+      startedAt: 1,
+      active: 0,
+      capacity: 200,
+      summary: {
+        requests: 2,
+        succeeded: 1,
+        failed: 1,
+        cancelled: 0,
+        measuredRequests: 1,
+        measuredInputRequests: 1,
+        measuredOutputRequests: 1,
+        measuredCachedRequests: 1,
+        inputTokens: 1500,
+        outputTokens: 300,
+        cachedTokens: 500,
+      },
+      byModel: [
+        {
+          model: 'models/opencode-go/gemini-4-argon',
+          provider: 'opencode-go',
+          requests: 2,
+          failed: 1,
+          inputTokens: 1500,
+          outputTokens: 300,
+          cachedTokens: 500,
+        },
+      ],
+      recentModels: [],
+      requests: [],
+    });
+    f.input('agy-model-search', '').dispatchEvent(new f.dom.window.Event('input'));
+    await vi.waitFor(() => {
+      const node = f.document.getElementById('agy-token-usage-summary');
+      expect(node?.hidden).toBe(false);
+      expect(node?.textContent).toContain(`${(1500).toLocaleString()} in`);
+      expect(node?.textContent).toContain('300 out');
+      expect(node?.textContent).toContain('opencode-go/gemini-4-argon');
+    });
+  });
+
   it('removes and restores the panel when the Settings dialog is hidden and shown', async () => {
     const f = await fixture(
       '<div role="dialog" aria-label="Settings"><section><h2>Models &amp; Usage</h2></section></div>',

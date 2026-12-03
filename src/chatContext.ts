@@ -1,3 +1,4 @@
+// Modified from vahapogut/antigravity-add-model@e77954b — see NOTICE.
 /** Read-only context information. Native transcripts omit system prompts and usage metadata. */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -201,24 +202,78 @@ export async function discoverContextLimit(modelName: string, provider?: string)
   return limits.size === 1 ? [...limits][0] : undefined;
 }
 
+function resolveAntigravityRoot(dataDirectory: string): string {
+  if (
+    path.basename(dataDirectory) === 'opencode-model-bridge' &&
+    !fs.existsSync(path.join(dataDirectory, 'brain'))
+  ) {
+    return path.dirname(dataDirectory);
+  }
+  return dataDirectory;
+}
+
+function findLatestBrainConversationId(agyRoot: string): string | undefined {
+  const brainDir = path.join(agyRoot, 'brain');
+  try {
+    const entries = fs.readdirSync(brainDir, { withFileTypes: true });
+    let latestId: string | undefined;
+    let latestMtime = -1;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !UUID.test(entry.name)) continue;
+      const transcriptPath = path.join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        const stat = fs.statSync(transcriptPath);
+        if (stat.isFile() && stat.mtimeMs > latestMtime) {
+          latestMtime = stat.mtimeMs;
+          latestId = entry.name;
+        }
+      } catch {
+        // Ignore directories without an active transcript.
+      }
+    }
+    return latestId;
+  } catch {
+    return undefined;
+  }
+}
+
+function findBuiltinContextLimit(modelName: string): number | undefined {
+  const normalized = label(modelName);
+  if (!normalized) return undefined;
+  if (/\bgemini\b/.test(normalized)) return 1_048_576;
+  if (/\bclaude\b/.test(normalized)) return 200_000;
+  if (/\bgpt-oss\b/.test(normalized)) return 128_000;
+  return undefined;
+}
+
 export async function getContextInformation(
   payload: unknown,
   dataDirectory: string,
   models: ContextModel[],
 ): Promise<ChatContextUsage> {
   const request: ChatContextRequest = payload && typeof payload === 'object' ? payload : {};
-  const id = request.conversationId || findConversationIdByTitle(request.title, dataDirectory);
-  const result = await getChatContextUsage(id, dataDirectory);
+  const agyRoot = resolveAntigravityRoot(dataDirectory);
+  const id =
+    request.conversationId ||
+    findConversationIdByTitle(request.title, agyRoot) ||
+    (path.basename(dataDirectory) === 'opencode-model-bridge' ? findLatestBrainConversationId(agyRoot) : undefined);
+  const result = await getChatContextUsage(id, agyRoot);
   const name = typeof request.modelName === 'string' && request.modelName.length <= 512 ? request.modelName : '';
   const configured = findContextModel(name, models);
   if (validLimit(configured?.contextWindow)) {
     result.maxTokens = configured.contextWindow;
     result.limitSource = 'configured';
-  } else if (request.discoverLimit === true && name) {
-    const limit = await discoverContextLimit(configured?.externalModelName || name, configured?.provider);
-    if (limit) {
-      result.maxTokens = limit;
-      result.limitSource = 'public-catalog';
+  } else {
+    const builtinLimit = !configured ? findBuiltinContextLimit(name) : undefined;
+    if (builtinLimit) {
+      result.maxTokens = builtinLimit;
+      result.limitSource = 'configured';
+    } else if (request.discoverLimit === true && name) {
+      const limit = await discoverContextLimit(configured?.externalModelName || name, configured?.provider);
+      if (limit) {
+        result.maxTokens = limit;
+        result.limitSource = 'public-catalog';
+      }
     }
   }
   return result;

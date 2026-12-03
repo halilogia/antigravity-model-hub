@@ -159,4 +159,26 @@ describe('context limits and profile isolation', () => {
     manager.googleSelectAccount({ modelName: 'models/cloud' });
     expect(manager.store.read()[0].googlePool).toEqual({ strategy: 'round-robin', maxConcurrency: 2 });
   });
+
+  it('resolves parent brain transcripts and built-in model limits when using opencode-model-bridge profile', async () => {
+    const root = directory();
+    const bridgeDir = path.join(root, 'opencode-model-bridge');
+    fs.mkdirSync(bridgeDir, { recursive: true });
+    transcript(root, [message('x'.repeat(40))]);
+    const { getContextInformation } = await import('../chatContext');
+    expect(await getContextInformation({ modelName: 'Gemini 4 Argon (Medium)' }, bridgeDir, [])).toMatchObject({
+      conversationId: id,
+      source: 'estimated',
+      currentTokens: 10,
+      maxTokens: 1_048_576,
+      limitSource: 'configured',
+    });
+    expect(await getContextInformation({ modelName: 'Claude Sonnet 4.6' }, bridgeDir, [])).toMatchObject({
+      conversationId: id,
+      source: 'estimated',
+      currentTokens: 10,
+      maxTokens: 200_000,
+      limitSource: 'configured',
+    });
+  });
 });

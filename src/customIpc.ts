@@ -1,6 +1,6 @@
 // Modified from vahapogut/antigravity-add-model@e77954b — see NOTICE.
 /** Addon-owned channels only; vendor desktop APIs are left intact. */
-import { app, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import * as path from 'node:path';
 import * as cryptoStore from './cryptoStore';
 import { createModelManager } from './modelManagement';
@@ -28,6 +28,16 @@ export function registerCustomModelHandlers(): void {
   for (const [channel, action] of Object.entries(createModelActions(manager))) {
     if (channel === 'storage:discover-models' || channel === 'storage:save-custom-model') {
       handle(channel, (input) => action(connections.resolve(input)));
+    } else if (channel === 'storage:set-context-ring-enabled') {
+      handle(channel, (input) => {
+        const result = action(input) as { success?: boolean; enabled?: boolean };
+        if (result?.success) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            win.webContents.send('storage:context-ring-changed', Boolean(result.enabled));
+          }
+        }
+        return result;
+      });
     } else handle(channel, action);
   }
 }

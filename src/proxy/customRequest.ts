@@ -2,6 +2,7 @@ import * as http from 'http';
 import * as https from 'https';
 import { createHash, randomUUID } from 'crypto';
 import { StringDecoder } from 'string_decoder';
+import log from 'electron-log';
 import type { CustomModel } from '../proxy';
 import { describeOpencodeAccessError, isOpencodeEndpoint, resolveApiFormat } from '../providers';
 import {
@@ -283,9 +284,10 @@ export async function runCustomModelRequest(
       }
       if (modelIndex > 0) counts.fallbacks += 1;
       let modelFailed = false;
-      const retries = kind === 'generation-test' ? 0 : Math.min(5, Math.max(0, model.maxRetries ?? 3));
       const cloudCode = model.provider === 'google-cloudcode';
       const opencode = !cloudCode && isOpencodeEndpoint(model.apiUrl, model.provider);
+      const defaultRetries = opencode ? 1 : 3;
+      const retries = kind === 'generation-test' ? 0 : Math.min(5, Math.max(0, model.maxRetries ?? defaultRetries));
       const accountCount =
         cloudCode && kind !== 'generation-test'
           ? (model.googleAccounts || []).filter((account) => account.enabled !== false).length
@@ -431,7 +433,7 @@ export async function runCustomModelRequest(
               resolve,
             );
             request.once('error', reject);
-            request.setTimeout(model.idleTimeout ?? 30_000, () =>
+            request.setTimeout(model.idleTimeout ?? 90_000, () =>
               request?.destroy(new UpstreamError('Upstream idle timeout.', 504)),
             );
             totalTimer = setTimeout(
@@ -723,7 +725,10 @@ export async function runCustomModelRequest(
           `event: error\ndata: ${JSON.stringify({ error: { message: failure.message, code: failure.status } })}\n\n`,
         );
       else {
-        res.writeHead(failure.status, { 'Content-Type': 'application/json' });
+        res.writeHead(failure.status, {
+          'Content-Type': 'application/json',
+          'X-Antigravity-Retry-Exhausted': '1',
+        });
         res.write(JSON.stringify({ error: { message: failure.message } }));
       }
       res.end();
@@ -745,7 +750,12 @@ export async function runCustomModelRequest(
     });
     if (!completed) {
       if (signal.aborted) counts.cancelled += 1;
-      else counts.failed += 1;
+      else {
+        counts.failed += 1;
+        log.warn(
+          `[Proxy] Custom model request failed: ${effectiveModel.displayName || effectiveModel.name} (${effectiveModel.provider}) status=${failure.status} reason=${failure.message}`,
+        );
+      }
     }
   }
 }

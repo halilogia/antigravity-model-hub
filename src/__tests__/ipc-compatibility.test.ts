@@ -294,6 +294,8 @@ describe('standalone custom model addon', () => {
       'storage:get-diagnostics',
       'storage:clear-diagnostics',
       'storage:get-chat-context-usage',
+      'storage:get-context-ring-enabled',
+      'storage:set-context-ring-enabled',
     ]);
     expect(fixture.exposed).toEqual({});
   });
@@ -337,5 +339,22 @@ describe('standalone custom model addon', () => {
         provider: 'openai',
       }),
     ).resolves.toMatchObject({ success: false, error: expect.stringContaining('HTTP(S)') });
+  });
+
+  it('defaults chat context ring to disabled and persists + broadcasts toggles', async () => {
+    const fixture = createFixture(true);
+    await expect(fixture.invoke('storage:get-context-ring-enabled')).resolves.toBe(false);
+    await expect(fixture.invoke('storage:set-context-ring-enabled', { enabled: true })).resolves.toEqual({
+      success: true,
+      enabled: true,
+    });
+    expect(fixture.send).toHaveBeenCalledWith('storage:context-ring-changed', true);
+    await expect(fixture.invoke('storage:get-context-ring-enabled')).resolves.toBe(true);
+    await expect(fixture.invoke('storage:set-context-ring-enabled', { enabled: false })).resolves.toEqual({
+      success: true,
+      enabled: false,
+    });
+    expect(fixture.send).toHaveBeenCalledWith('storage:context-ring-changed', false);
+    await expect(fixture.invoke('storage:get-context-ring-enabled')).resolves.toBe(false);
   });
 });

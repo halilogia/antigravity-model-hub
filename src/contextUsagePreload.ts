@@ -1,3 +1,4 @@
+// Modified from vahapogut/antigravity-add-model@e77954b — see NOTICE.
 /** Independent sandbox-safe preload; deployment appends this module beside the settings preload. */
 import { ipcRenderer } from 'electron';
 
@@ -16,9 +17,16 @@ window.addEventListener('DOMContentLoaded', () => {
   };
   type ConversationProps = {
     conversationId?: unknown; cascadeId?: unknown; activeConversationId?: unknown; currentConversationId?: unknown;
+    activeCascadeId?: unknown; currentCascadeId?: unknown;
     conversation?: { id?: unknown }; cascade?: { id?: unknown };
+    value?: unknown; params?: unknown;
   };
-  type ConversationFiber = { memoizedProps?: ConversationProps; return?: ConversationFiber };
+  type ConversationHookState = { memoizedState?: unknown; next?: ConversationHookState | null };
+  type ConversationFiber = {
+    memoizedProps?: ConversationProps;
+    memoizedState?: ConversationHookState | null;
+    return?: ConversationFiber;
+  };
   type Target = { trigger: HTMLElement; conversationId?: string; modelName: string; key: string };
   type State = {
     composer: HTMLElement;
@@ -35,8 +43,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const style = document.createElement('style');
   style.textContent = '[data-agy-context-toolbar]:has(> [data-agy-context-ring]){display:inline-flex!important;align-items:center;gap:2px;max-width:100%}' +
     '[data-agy-context-toolbar]>[data-testid="model-selector-trigger"]{min-width:0;flex:0 1 auto}';
-  document.head.append(style);
   const limits = new Map<string, { maxTokens: number; limitSource: Usage['limitSource']; expires: number }>();
+  let enabled = false;
   let stopped = false;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let customNames: string[] = [];
@@ -63,26 +71,49 @@ window.addEventListener('DOMContentLoaded', () => {
       .sort((a, b) => Number(b.matches(editorSelector)) - Number(a.matches(editorSelector)));
   };
 
-  function conversationIdentity(element: HTMLElement): string | undefined {
-    for (const attr of ['data-conversation-id', 'data-cascade-id']) {
-      const id = idFrom(element.getAttribute(attr));
+  function extractNamedId(obj: unknown): string | undefined {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const record = obj as ConversationProps;
+    for (const value of [
+      record.conversationId,
+      record.cascadeId,
+      record.activeConversationId,
+      record.currentConversationId,
+      record.activeCascadeId,
+      record.currentCascadeId,
+      record.conversation?.id,
+      record.cascade?.id,
+    ]) {
+      const id = idFrom(value);
       if (id) return id;
     }
+    return undefined;
+  }
+
+  function conversationIdentity(element: HTMLElement): string | undefined {
     // Only named conversation properties are identities. Never accept arbitrary React UUIDs,
     // message IDs, tool IDs, storage entries, or the most recently modified conversation.
     try {
-      const key = Object.keys(element).find((name) => name.startsWith('__reactFiber') || name.startsWith('__reactInternalInstance'));
-      let fiber = key ? (element as unknown as Record<string, ConversationFiber>)[key] : undefined;
-      for (let depth = 0; fiber && depth < 80; depth++, fiber = fiber.return) {
-        const props = fiber.memoizedProps;
-        if (!props || typeof props !== 'object') continue;
-        for (const value of [
-          props.conversationId, props.cascadeId, props.activeConversationId, props.currentConversationId,
-          props.conversation?.id, props.cascade?.id,
-        ]) {
-          const id = idFrom(value);
+      for (let node: HTMLElement | null = element, domDepth = 0; node && domDepth < 15; node = node.parentElement, domDepth++) {
+        for (const attr of ['data-conversation-id', 'data-cascade-id']) {
+          const id = idFrom(node.getAttribute(attr));
           if (id) return id;
         }
+        const key = Object.keys(node).find((name) => name.startsWith('__reactFiber') || name.startsWith('__reactInternalInstance'));
+        if (!key) continue;
+        let fiber = (node as unknown as Record<string, ConversationFiber>)[key];
+        for (let depth = 0; fiber && depth < 160; depth++, fiber = fiber.return) {
+          const props = fiber.memoizedProps;
+          if (props && typeof props === 'object') {
+            const direct = extractNamedId(props) || extractNamedId(props.value) || extractNamedId(props.params);
+            if (direct) return direct;
+          }
+          for (let s = fiber.memoizedState, h = 0; s && typeof s === 'object' && h < 30; s = s.next, h++) {
+            const hookId = extractNamedId(s.memoizedState);
+            if (hookId) return hookId;
+          }
+        }
+        break;
       }
     } catch {
       /* Unknown React layout: leave identity unavailable. */
@@ -122,8 +153,8 @@ window.addEventListener('DOMContentLoaded', () => {
     if (!conversationId && panel) conversationId = conversationIdentity(panel);
     // A route identifies only the sole composer; multi-pane/subagent views need their own IDs.
     if (!conversationId && composers().length === 1) {
-      const route = `${window.location.pathname} ${window.location.hash}`;
-      conversationId = idFrom(route.match(/(?:\/c\/|\/conversation\/)([a-f0-9-]{36})(?:[/?#\s]|$)/i)?.[1]);
+      const route = `${window.location.pathname} ${window.location.search} ${window.location.hash}`;
+      conversationId = idFrom(route.match(/(?:\/c\/|\/conversation\/|\/cascade\/|[?&](?:conversationId|cascadeId)=)([a-f0-9-]{36})(?:[/?&#\s]|$)/i)?.[1]);
     }
     return { trigger, modelName, conversationId, key: `${conversationId || ''}\n${modelName}` };
   }
@@ -138,7 +169,7 @@ window.addEventListener('DOMContentLoaded', () => {
       : 'Context usage unavailable';
     if (limit) description += ` / ${limit.toLocaleString('en-US')} context limit (${usage?.limitSource === 'configured' ? 'configured' : 'public catalog'})`;
     description += '. Hidden prompts, tool definitions and images are not included; actual usage can be higher.';
-    if (!target.conversationId) description += ' The open conversation could not be identified.';
+    if (!target.conversationId && !usage?.conversationId) description += ' The open conversation could not be identified.';
     if (!limit) description += ' Click to look up the model limit in the public catalog.';
     if (ring.title !== description) {
       ring.title = description;
@@ -184,7 +215,7 @@ window.addEventListener('DOMContentLoaded', () => {
         render(state);
         return;
       }
-      if (usage.conversationId && usage.conversationId !== requested.conversationId) return;
+      if (requested.conversationId && usage.conversationId && usage.conversationId !== requested.conversationId) return;
       state.target = current;
       if (typeof usage.maxTokens === 'number' && Number.isSafeInteger(usage.maxTokens) && usage.maxTokens > 0) {
         if (usage.limitSource === 'public-catalog')
@@ -210,8 +241,32 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function clearRings(): void {
+    for (const state of states.values()) state.ring.remove();
+    states.clear();
+    for (const parent of toolbarParents) parent.removeAttribute('data-agy-context-toolbar');
+    toolbarParents.clear();
+    style.remove();
+  }
+
+  function applyEnabled(next: boolean): void {
+    const active = next === true;
+    if (active === enabled) return;
+    enabled = active;
+    if (!enabled) {
+      if (debounce) {
+        clearTimeout(debounce);
+        debounce = undefined;
+      }
+      clearRings();
+      return;
+    }
+    if (!style.isConnected) document.head.append(style);
+    refresh(true);
+  }
+
   function refresh(force = false): void {
-    if (stopped) return;
+    if (stopped || !enabled) return;
     if (!namesPending && Date.now() - namesAt > 30_000) {
       namesAt = Date.now();
       namesPending = true;
@@ -270,16 +325,19 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   function schedule(): void {
-    if (stopped || debounce) return;
+    if (stopped || !enabled || debounce) return;
     debounce = setTimeout(() => { debounce = undefined; refresh(); }, 100);
   }
   const observer = new MutationObserver((records) => {
+    if (!enabled) return;
     if (records.some((record) => !(record.target instanceof Element && record.target.closest('[data-agy-context-ring]')))) schedule();
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
     attributeFilter: ['class', 'hidden', 'aria-hidden', 'data-conversation-id', 'data-cascade-id'] });
   const focus = () => refresh(true);
   const route = () => refresh(true);
+  const onToggle = (_event: unknown, next: unknown) => applyEnabled(next === true);
+  ipcRenderer.on?.('storage:context-ring-changed', onToggle);
   window.addEventListener('focus', focus);
   window.addEventListener('popstate', route);
   window.addEventListener('hashchange', route);
@@ -287,17 +345,17 @@ window.addEventListener('DOMContentLoaded', () => {
   const poll = setInterval(() => refresh(), 5000);
   window.addEventListener('pagehide', () => {
     stopped = true;
+    enabled = false;
     observer.disconnect();
     if (debounce) clearTimeout(debounce);
     clearInterval(poll);
+    ipcRenderer.removeListener?.('storage:context-ring-changed', onToggle);
     window.removeEventListener('focus', focus);
     window.removeEventListener('popstate', route);
     window.removeEventListener('hashchange', route);
-    for (const state of states.values()) state.ring.remove();
-    states.clear();
-    for (const parent of toolbarParents) parent.removeAttribute('data-agy-context-toolbar');
-    toolbarParents.clear();
-    style.remove();
+    clearRings();
   }, { once: true });
-  refresh();
+  void Promise.resolve(ipcRenderer.invoke('storage:get-context-ring-enabled'))
+    .then((value) => { if (!stopped) applyEnabled(value === true); })
+    .catch(() => {});
 });

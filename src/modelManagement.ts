@@ -418,6 +418,16 @@ export function createModelManager(
     return { success: true, count: models.length };
   }
   const gatewayFile = path.join(directory, 'gateway_connection.json');
+  const preferencesFile = path.join(directory, 'preferences.json');
+  function preferencesRaw(): { contextRingEnabled?: boolean } {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(preferencesFile, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw error;
+    }
+  }
   function gatewayRaw(): GatewayConnection {
     try {
       return JSON.parse(fs.readFileSync(gatewayFile, 'utf8'));
@@ -883,6 +893,20 @@ export function createModelManager(
       const connection = resolveGateway(input);
       writeJsonAtomic(gatewayFile, { ...connection, token: codec.encryptString(connection.token!) });
       return { success: true };
+    },
+    getContextRingEnabled() {
+      try {
+        return preferencesRaw().contextRingEnabled === true;
+      } catch {
+        return false;
+      }
+    },
+    setContextRingEnabled(input: unknown) {
+      const enabled =
+        typeof input === 'boolean' ? input : Boolean((input as { enabled?: unknown } | null)?.enabled);
+      const current = preferencesRaw();
+      writeJsonAtomic(preferencesFile, { ...current, contextRingEnabled: enabled });
+      return { success: true, enabled };
     },
     async testGateway(input?: GatewayConnection) {
       const { models } = await gatewayModels(input);

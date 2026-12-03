@@ -107,6 +107,27 @@ export function getDiagnostics() {
   const recentModels = getRecentModelNames();
   const total = (key: 'inputTokens' | 'outputTokens' | 'cachedTokens') =>
     requests.reduce((sum, r) => sum + (r[key] ?? 0), 0);
+  const byModelMap = new Map<
+    string,
+    { model: string; provider: string; requests: number; failed: number; inputTokens: number; outputTokens: number; cachedTokens: number }
+  >();
+  for (const r of requests) {
+    const entry = byModelMap.get(r.model) ?? {
+      model: r.model,
+      provider: r.provider,
+      requests: 0,
+      failed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+    };
+    entry.requests += 1;
+    if (r.outcome === 'failed') entry.failed += 1;
+    entry.inputTokens += r.inputTokens ?? 0;
+    entry.outputTokens += r.outputTokens ?? 0;
+    entry.cachedTokens += r.cachedTokens ?? 0;
+    byModelMap.set(r.model, entry);
+  }
   return {
     success: true,
     startedAt,
@@ -125,6 +146,7 @@ export function getDiagnostics() {
       outputTokens: total('outputTokens'),
       cachedTokens: total('cachedTokens'),
     },
+    byModel: [...byModelMap.values()],
     recentModels,
     requests: requests.map((r) => ({ ...r })),
   };

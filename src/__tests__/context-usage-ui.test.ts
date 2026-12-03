@@ -19,14 +19,16 @@ afterEach(() => {
     dom.window.close();
   }
 });
-async function fixture(html = composer, route = `/c/${idA}`) {
+async function fixture(html = composer, route = `/c/${idA}`, ringEnabled = true) {
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`, {
     url: `https://app.example${route}`, runScripts: 'outside-only', pretendToBeVisual: true,
   });
   windows.push(dom);
   await new Promise<void>((done) => dom.window.addEventListener('DOMContentLoaded', () => done(), { once: true }));
   const requests: { payload: any; resolve: (value: any) => void }[] = [];
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   const invoke = vi.fn((channel: string, payload?: unknown) => {
+    if (channel === 'storage:get-context-ring-enabled') return Promise.resolve(ringEnabled);
     if (channel === 'storage:get-custom-models') return Promise.resolve([]);
     if (channel === 'storage:get-chat-context-usage') return new Promise((resolve) => requests.push({ payload, resolve }));
     throw new Error(`Unexpected IPC ${channel}`);
@@ -34,13 +36,25 @@ async function fixture(html = composer, route = `/c/${idA}`) {
   Object.assign(dom.getInternalVMContext(), {
     exports: {}, require: (name: string) => {
       if (name !== 'electron') throw new Error(`Sandbox dependency ${name}`);
-      return { ipcRenderer: { invoke } };
+      return {
+        ipcRenderer: {
+          invoke,
+          on: (channel: string, fn: (...args: unknown[]) => void) => {
+            if (!listeners.has(channel)) listeners.set(channel, new Set());
+            listeners.get(channel)!.add(fn);
+          },
+          removeListener: (channel: string, fn: (...args: unknown[]) => void) => listeners.get(channel)?.delete(fn),
+        },
+      };
     },
   });
   runInContext(preload, dom.getInternalVMContext());
   dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
   await settle();
-  return { dom, requests, invoke, ring: () => dom.window.document.querySelector<HTMLButtonElement>('[data-agy-context-ring]')! };
+  const emit = (channel: string, ...args: unknown[]) => {
+    for (const fn of listeners.get(channel) || []) fn({}, ...args);
+  };
+  return { dom, requests, invoke, emit, ring: () => dom.window.document.querySelector<HTMLButtonElement>('[data-agy-context-ring]')! };
 }
 describe('reactive context ring', () => {
   it('mounts after native renderer hydration and identifies estimates honestly', async () => {
@@ -169,5 +183,33 @@ describe('reactive context ring', () => {
     expect(f.dom.window.document.querySelectorAll('[data-agy-context-ring]')).toHaveLength(1);
     expect(f.ring().title).toContain('~200 tokens');
     expect(f.ring().title).not.toContain('90,000');
+  });
+
+  it('identifies React Context Provider cascadeId and accepts backend-resolved conversationId', async () => {
+    const f = await fixture(composer, '/');
+    f.requests[0].resolve({ conversationId: idA, source: 'estimated', currentTokens: 400, maxTokens: 1_048_576, limitSource: 'configured' });
+    await settle();
+    expect(f.ring().title).toContain('~400 tokens');
+    expect(f.ring().title).not.toContain('could not be identified');
+
+    const box = f.dom.window.document.querySelector('[data-testid="agent-input-box"]') as any;
+    box.__reactFiberFixture = { memoizedProps: { value: { cascadeId: idA } } };
+    f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+    await settle();
+    expect(f.requests.at(-1)!.payload.conversationId).toBe(idA);
+  });
+
+  it('stays disabled by default and toggles live via storage:context-ring-changed', async () => {
+    const f = await fixture(composer, `/c/${idA}`, false);
+    expect(f.ring()).toBeNull();
+    expect(f.requests).toHaveLength(0);
+
+    f.emit('storage:context-ring-changed', true);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    expect(f.ring()).not.toBeNull();
+
+    f.emit('storage:context-ring-changed', false);
+    await settle();
+    expect(f.ring()).toBeNull();
   });
 });

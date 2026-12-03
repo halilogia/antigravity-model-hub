@@ -81,5 +81,7 @@ export function createModelActions(
     'storage:clear-diagnostics': clearDiagnostics,
     'storage:get-chat-context-usage': (payload?: unknown) =>
       getContextInformation(payload, path.dirname(manager.store.filename), manager.store.list()),
+    'storage:get-context-ring-enabled': () => manager.getContextRingEnabled(),
+    'storage:set-context-ring-enabled': (input: unknown) => manager.setContextRingEnabled(input),
   };
 }

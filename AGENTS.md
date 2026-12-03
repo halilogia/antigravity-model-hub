@@ -11,3 +11,6 @@ New features use `src/features/<feature>/index.ts`. Keep pure rules in core, sha
 Validate with `npm test -- --run src/__tests__/opencode-picker.test.ts src/__tests__/opencode-free.test.ts src/__tests__/runtime-patch.test.ts src/__tests__/preload-compatibility.test.ts src/__tests__/model-management.test.ts`.
 
 UI artifacts belong in root screenshots/. Do not send real API requests or copy existing credentials unless explicitly authorized. Do not claim API generation success from catalog listing or mocked tests.
+
+## Hafıza
+- Oturum başında .agents/memory/MEMORY.md indeksini oku.
