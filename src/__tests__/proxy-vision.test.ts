@@ -60,7 +60,7 @@ async function serve(handler: http.RequestListener) {
 async function fixture(models: CustomModel[]) {
   const directory = fs.mkdtempSync(path.join(tmpdir(), 'agy-vision-'));
   directories.push(directory);
-  modelStore.writeJsonAtomic(path.join(directory, '.gemini/antigravity/custom_models.json'), { models });
+  modelStore.writeJsonAtomic(path.join(directory, '.gemini/antigravity/opencode-model-bridge/custom_models.json'), { models });
   const imagePath = path.join(directory, 'image with spaces #1.png');
   fs.writeFileSync(imagePath, Buffer.from(png, 'base64'));
   const remoteDownload = vi.fn(() => {

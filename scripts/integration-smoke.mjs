@@ -73,7 +73,7 @@ try {
   const require = createRequire(import.meta.url);
   const { createModelManager } = require(path.join(root, 'dist/modelManagement.js'));
   const codec = require(path.join(root, 'dist/cryptoStore.js'));
-  const manager = createModelManager(path.join(home, '.gemini', 'antigravity'), codec, async () => {});
+  const manager = createModelManager(path.join(home, '.gemini', 'antigravity', 'opencode-model-bridge'), codec, async () => {});
   assert.equal((await manager.importGatewayModels({ url: gatewayUrl, token, dashboardUrl: `http://127.0.0.1:${runtime.dashboardPort}` })).count, 1);
   assert.equal(manager.store.list()[0].apiKey, '********');
   assert.equal((await manager.testModel(manager.store.list()[0])).success, true);
