@@ -34,7 +34,7 @@ export function writeSettings(updates: Record<string, unknown>): void {
   const current = readSettings();
   for (const [key, value] of Object.entries(updates)) {
     if (!/^[A-Z][A-Z0-9_]*$/.test(key) || typeof value !== 'string' || /[\r\n\0]/.test(value)) throw new Error('Settings must contain uppercase keys and single-line string values');
-    if ((key === 'AG_GATEWAY_TOKEN' || key === 'DASHBOARD_PASSWORD') && value.length < 16) throw new Error(`${key} must contain at least 16 characters`);
+    if ((key === 'AG_GATEWAY_TOKEN' || key === 'DASHBOARD_PASSWORD') && value.length < 16) throw new SettingsValidationError(`${key} must contain at least 16 characters`);
     if (key === 'DASHBOARD_USER' && !value.trim()) throw new Error('Dashboard username cannot be empty');
     if (key === 'COMPACTION_REASONING_EFFORT') {
       try { validateCompactionEffort(value); }

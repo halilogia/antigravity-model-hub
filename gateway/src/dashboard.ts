@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
+import net from 'node:net';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { config } from './config.js';
@@ -20,7 +21,7 @@ import { getBlocklist, saveBlocklist, reload as reloadBlocklist } from './blockl
 import { scanLocalProviders, getCachedLocalProviders } from './local-discovery.js';
 import { fetchProviderModels, getCachedProviderModels, clearProviderCache, warmProviderCache, listKnownProviders } from './provider-cache.js';
 import {
-  isAuthEnabled, verifyCredentials, createSession, getSession, destroySession,
+  isAuthEnabled, verifyCredentials, createSession, getSession, destroySession, clearAllSessions,
   getCookie, buildSessionCookie, buildClearSessionCookie, getSessionTtlMs,
 } from './auth-sessions.js';
 import {
@@ -49,6 +50,72 @@ const dashboardHtml = path.join(dashboardDir, 'index.html');
 const loginHtml = path.join(dashboardDir, 'login.html');
 const logDir = USER_LOGS_DIR;
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB limit for dashboard POST bodies
+
+// Lightweight login failure throttle. Keys are client addresses; expired
+// entries are pruned on access and the map is bounded.
+const LOGIN_FAILURE_LIMIT = 10;
+const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_TRACKED_CLIENTS = 1000;
+const loginFailures = new Map<string, number[]>();
+
+function normalizeAddress(address: string): string {
+  const trimmed = address.trim();
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
+function isLoopbackAddress(address: string): boolean {
+  const normalized = normalizeAddress(address);
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized.startsWith('127.');
+}
+
+// Only trust a reverse proxy's X-Forwarded-For when the TCP peer is local.
+// Proxies append the address they observed, so the right-most valid IP is the
+// client-facing hop; arbitrary client-supplied left entries are ignored.
+function loginClientAddress(req: http.IncomingMessage): string {
+  const remote = normalizeAddress(req.socket.remoteAddress || 'unknown');
+  const forwarded = req.headers['x-forwarded-for'];
+  if (isLoopbackAddress(remote) && typeof forwarded === 'string') {
+    const last = forwarded.split(',').map(part => part.trim()).filter(Boolean).at(-1);
+    if (last && net.isIP(last)) return normalizeAddress(last);
+  }
+  return remote;
+}
+
+function recentLoginFailures(key: string, now: number): number[] {
+  const cutoff = now - LOGIN_FAILURE_WINDOW_MS;
+  const recent = (loginFailures.get(key) || []).filter(timestamp => timestamp > cutoff);
+  if (recent.length === 0) loginFailures.delete(key);
+  else loginFailures.set(key, recent);
+  return recent;
+}
+
+function getLoginRetryAfter(key: string): number {
+  const now = Date.now();
+  const recent = recentLoginFailures(key, now);
+  if (recent.length < LOGIN_FAILURE_LIMIT) return 0;
+  return Math.max(1, Math.ceil((recent[0] + LOGIN_FAILURE_WINDOW_MS - now) / 1000));
+}
+
+function recordLoginFailure(key: string): void {
+  const now = Date.now();
+  const recent = recentLoginFailures(key, now);
+  recent.push(now);
+  loginFailures.set(key, recent);
+  if (loginFailures.size > LOGIN_MAX_TRACKED_CLIENTS) {
+    for (const [trackedKey, timestamps] of loginFailures) {
+      if (now - (timestamps.at(-1) || 0) > LOGIN_FAILURE_WINDOW_MS) loginFailures.delete(trackedKey);
+    }
+    while (loginFailures.size > LOGIN_MAX_TRACKED_CLIENTS) {
+      const oldest = loginFailures.keys().next().value;
+      if (oldest === undefined) break;
+      loginFailures.delete(oldest);
+    }
+  }
+}
+
+function clearLoginFailures(key: string): void {
+  loginFailures.delete(key);
+}
 
 function collectBody(req: http.IncomingMessage, maxSize = MAX_BODY_SIZE): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -344,9 +411,20 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
     // ---- Auth API endpoints ----
     if (url.pathname === '/api/auth/login' && method === 'POST') {
       collectBody(req).then(body => {
+        const client = loginClientAddress(req);
+        const retryAfter = getLoginRetryAfter(client);
+        if (retryAfter > 0) {
+          res.writeHead(429, {
+            'content-type': 'application/json',
+            'retry-after': String(retryAfter),
+          });
+          res.end(JSON.stringify({ error: 'too many login attempts' }));
+          return;
+        }
         try {
           const { username, password } = JSON.parse(body || '{}');
           if (!verifyCredentials(username || '', password || '')) {
+            recordLoginFailure(client);
             jsonResp(res, { error: 'invalid credentials' }, 401);
             return;
           }
@@ -354,6 +432,7 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
             jsonResp(res, { error: 'auth not configured — set DASHBOARD_USER and DASHBOARD_PASSWORD in .env' }, 400);
             return;
           }
+          clearLoginFailures(client);
           const sess = createSession(username);
           const secure = !!(req as any).encrypted || (req.headers['x-forwarded-proto'] === 'https');
           res.writeHead(200, {
@@ -420,7 +499,8 @@ export function createDashboardHandler(options: { replay?: (input: Record<string
           if (!username || !password) { jsonResp(res, { ok: false, error: 'Username and password are required' }, 400); return; }
           if (writeEnv({ DASHBOARD_USER: username, DASHBOARD_PASSWORD: password })) {
             config.reload();
-            logger.info('[dashboard] Auth credentials updated via dashboard');
+            clearAllSessions();
+            logger.info('[dashboard] Auth credentials updated via dashboard; existing sessions invalidated');
             jsonResp(res, { ok: true });
           } else { jsonResp(res, { ok: false, error: 'Failed to write .env' }, 500); }
         } catch (e: any) { jsonResp(res, { ok: false, error: e.message }, 400); }

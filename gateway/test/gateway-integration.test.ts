@@ -274,7 +274,7 @@ test('blocklists and rate limits reject before inference; settings reject auth d
   await api('/api/rate-limit', { globalMax: 1, providerMax: 1, windowMs: 60000 });
   assert.equal((await generate()).status, 200); assert.equal((await generate()).status, 429);
   await api('/api/rate-limit', { globalMax: 0, providerMax: 0, windowMs: 60000 });
-  assert.equal((await api('/api/config', { DASHBOARD_PASSWORD: '' })).status, 500);
+  assert.equal((await api('/api/config', { DASHBOARD_PASSWORD: '' })).status, 400);
   assert.equal((await api('/api/config', { OPENAI_API_KEY: 'key\nAG_GATEWAY_TOKEN=stolen' })).status, 500);
 });
 

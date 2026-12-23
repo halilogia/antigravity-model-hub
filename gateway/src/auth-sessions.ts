@@ -9,6 +9,7 @@ export interface Session {
 }
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const MAX_SESSIONS = 100;
 const SESSIONS = new Map<string, Session>();
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -30,6 +31,12 @@ export function verifyCredentials(username: string, password: string): boolean {
 }
 
 export function createSession(username: string): Session {
+  purgeExpired();
+  while (SESSIONS.size >= MAX_SESSIONS) {
+    const oldest = SESSIONS.keys().next().value;
+    if (oldest === undefined) break;
+    SESSIONS.delete(oldest);
+  }
   const token = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
   const sess: Session = {
@@ -56,6 +63,10 @@ export function getSession(token: string | null | undefined): Session | null {
 export function destroySession(token: string | null | undefined): void {
   if (!token) return;
   SESSIONS.delete(token);
+}
+
+export function clearAllSessions(): void {
+  SESSIONS.clear();
 }
 
 export function purgeExpired(): void {

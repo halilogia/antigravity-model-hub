@@ -72,6 +72,22 @@ export function listGatewayModels(apiUrl: string): { models: Record<string, unkn
   })) };
 }
 
+export function waitForDrain(res: http.ServerResponse): Promise<void> {
+  if (res.destroyed || res.writableEnded || !res.writableNeedDrain) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const drain = () => {
+      res.removeListener('close', closed);
+      resolve();
+    };
+    const closed = () => {
+      res.removeListener('drain', drain);
+      resolve();
+    };
+    res.once('drain', drain);
+    res.once('close', closed);
+  });
+}
+
 async function generate(req: http.IncomingMessage, res: http.ServerResponse, model: string, streaming: boolean): Promise<void> {
   const controller = new AbortController();
   req.on('aborted', () => controller.abort());
@@ -115,8 +131,9 @@ async function generate(req: http.IncomingMessage, res: http.ServerResponse, mod
     const chunk = { candidates: [{ index: 0, content: { role: 'model', parts }, ...(finish ? { finishReason: 'STOP' } : {}) }], modelVersion: resolvedModel, responseId: id,
       ...(finish ? { usageMetadata: { promptTokenCount: promptTokens, candidatesTokenCount: estimateTokens(text + thought), totalTokenCount: promptTokens + estimateTokens(text + thought) } } : {}) };
     if (streaming) {
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
-      if (!res.write(`data: ${JSON.stringify(chunk)}\n\n`)) await new Promise<void>(resolve => { res.once('drain', resolve); res.once('close', resolve); });
+      if (!res.write(`data: ${JSON.stringify(chunk)}\n\n`)) await waitForDrain(res);
     } else if (finish) json(res, 200, chunk);
   };
   try {
